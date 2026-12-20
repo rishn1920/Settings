@@ -1,12 +1,15 @@
 import Cocoa
 
 final class SettingsTabViewController: NSViewController, SettingsStyleControllerDelegate {
+
 	private var activeTab: Int?
 	private var panes = [SettingsPane]()
 	private var style: Settings.Style?
 	internal var settingsPanesCount: Int { panes.count }
 	private var settingsStyleController: SettingsStyleController!
 	private var isKeepingWindowCentered: Bool { settingsStyleController.isKeepingWindowCentered }
+	private var isTransitioning = false
+	private var pendingTabIndex: Int?
 
 	private var toolbarItemIdentifiers: [NSToolbarItem.Identifier] {
 		settingsStyleController?.toolbarItemIdentifiers() ?? []
@@ -65,6 +68,12 @@ final class SettingsTabViewController: NSViewController, SettingsStyleController
 	}
 
 	func activateTab(index: Int, animated: Bool) {
+		// If a transition is already in progress, queue this tab switch
+		if isTransitioning {
+			pendingTabIndex = index
+			return
+		}
+
 		defer {
 			activeTab = index
 			settingsStyleController.selectTab(index: index)
@@ -78,6 +87,7 @@ final class SettingsTabViewController: NSViewController, SettingsStyleController
 				return
 			}
 
+			isTransitioning = true
 			animateTabTransition(index: index, animated: animated)
 		}
 	}
@@ -119,41 +129,52 @@ final class SettingsTabViewController: NSViewController, SettingsStyleController
 	}
 
 	private func animateTabTransition(index: Int, animated: Bool) {
-		guard let activeTab else {
-			assertionFailure("animateTabTransition called before a tab was displayed; transition only works from one tab to another")
-			immediatelyDisplayTab(index: index)
-			return
-		}
-
-		let fromViewController = panes[activeTab]
-		let toViewController = panes[index]
-
-		// View controller animations only work on macOS 10.14 and newer.
-		let options: NSViewController.TransitionOptions
-		if #available(macOS 10.14, *) {
-			options = animated && isAnimated ? [.crossfade] : []
-		} else {
-			options = []
-		}
-
-		view.removeConstraints(activeChildViewConstraints)
-		toViewController.view.translatesAutoresizingMaskIntoConstraints = false
-
-		transition(
-			from: fromViewController,
-			to: toViewController,
-			options: options
-		) { [self] in
-			if
-		   		isAnimated,
-		   		let toolbarItemStyleViewController = settingsStyleController as? ToolbarItemStyleViewController
-		   	{
-				toolbarItemStyleViewController.refreshPreviousSelectedItem()
+			guard let activeTab else {
+				assertionFailure("animateTabTransition called before a tab was displayed; transition only works from one tab to another")
+				immediatelyDisplayTab(index: index)
+				return
 			}
 
-			activeChildViewConstraints = toViewController.view.constrainToSuperviewBounds()
+			let fromViewController = panes[activeTab]
+			let toViewController = panes[index]
+
+			// View controller animations only work on macOS 10.14 and newer.
+			let options: NSViewController.TransitionOptions
+			if #available(macOS 10.14, *) {
+				options = animated && isAnimated ? [.crossfade] : []
+			} else {
+				options = []
+			}
+
+			view.removeConstraints(activeChildViewConstraints)
+			toViewController.view.translatesAutoresizingMaskIntoConstraints = false
+
+			transition(
+				from: fromViewController,
+				to: toViewController,
+				options: options
+			) { [self] in
+				if
+					isAnimated,
+					let toolbarItemStyleViewController = settingsStyleController as? ToolbarItemStyleViewController
+				{
+					toolbarItemStyleViewController.refreshPreviousSelectedItem()
+				}
+
+				activeChildViewConstraints = toViewController.view.constrainToSuperviewBounds()
+
+				// Set window frame AFTER constraints are applied so the size calculation
+				// uses the correct view dimensions. This fixes rapid tab switching where
+				// the window frame was calculated before the new tab's layout was ready.
+				setWindowFrame(for: toViewController, animated: animated)
+
+				isTransitioning = false
+				if let pendingIndex = pendingTabIndex {
+					pendingTabIndex = nil
+					activateTab(index: pendingIndex, animated: animated)
+				}
+			}
 		}
-	}
 
 	override func transition(
 		from fromViewController: NSViewController,
@@ -172,19 +193,18 @@ final class SettingsTabViewController: NSViewController, SettingsStyleController
 		])
 
 		if isAnimated {
-			NSAnimationContext.runAnimationGroup({ context in
-				context.allowsImplicitAnimation = true
-				context.duration = 0.25
-				context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-				setWindowFrame(for: toViewController, animated: true)
+				NSAnimationContext.runAnimationGroup({ context in
+					context.allowsImplicitAnimation = true
+					context.duration = 0.25
+					context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
 
-				super.transition(
-					from: fromViewController,
-					to: toViewController,
-					options: options,
-					completionHandler: completion
-				)
-			}, completionHandler: nil)
+					super.transition(
+						from: fromViewController,
+						to: toViewController,
+						options: options,
+						completionHandler: completion
+					)
+				}, completionHandler: nil)
 		} else {
 			super.transition(
 				from: fromViewController,
