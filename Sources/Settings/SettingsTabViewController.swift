@@ -131,6 +131,8 @@ final class SettingsTabViewController: NSViewController, SettingsStyleController
 	private func animateTabTransition(index: Int, animated: Bool) {
 			guard let activeTab else {
 				assertionFailure("animateTabTransition called before a tab was displayed; transition only works from one tab to another")
+				// Never leave the transition latch set: a later tab would queue forever.
+				isTransitioning = false
 				immediatelyDisplayTab(index: index)
 				return
 			}
